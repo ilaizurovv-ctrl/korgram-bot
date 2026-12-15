@@ -93,6 +93,21 @@ def set_setting(key, value):
         )
         conn.commit()
 
+async def reply(update: Update, context: ContextTypes.DEFAULT_TYPE, text: str, reply_markup=None):
+    chat_id = update.effective_chat.id
+    banner_id = setting("banner_file_id", "")
+    if banner_id:
+        await context.bot.send_photo(chat_id=chat_id, photo=banner_id)
+    await context.bot.send_message(chat_id=chat_id, text=text, reply_markup=reply_markup)
+
+
+async def set_banner(update: Update, context: ContextTypes.DEFAULT_TYPE):
+    if not is_admin(update):
+        return
+    photo = update.message.photo[-1]
+    set_setting("banner_file_id", photo.file_id)
+    await reply(update, context, "✅ Баннер сохранён. Теперь он будет отправляться перед каждым сообщением бота.")
+
 
 async def start(update: Update, context: ContextTypes.DEFAULT_TYPE):
     user = update.effective_user
@@ -105,7 +120,7 @@ async def start(update: Update, context: ContextTypes.DEFAULT_TYPE):
              datetime.now(timezone.utc).isoformat()),
         )
         conn.commit()
-    await update.message.reply_text(
+    await reply(update, context, 
         "Добро пожаловать в KorGram! 👋\n\n"
         "Здесь можно подать заявку на партнёрство и узнать условия выплат "
         "за просмотры TikTok. Выберите нужный раздел в меню.",
@@ -127,7 +142,7 @@ async def rates(update: Update, context: ContextTypes.DEFAULT_TYPE):
     if payout_text:
         text += f"\n\nПорядок выплат: {payout_text}"
     text += "\n\nПросмотры и выплаты подтверждаются после проверки статистики."
-    await update.message.reply_text(text, reply_markup=MENU)
+    await reply(update, context, text, reply_markup=MENU)
 
 
 async def profile(update: Update, context: ContextTypes.DEFAULT_TYPE):
@@ -138,7 +153,7 @@ async def profile(update: Update, context: ContextTypes.DEFAULT_TYPE):
             "WHERE telegram_id=%s ORDER BY id DESC", (uid,)
         ).fetchall()
     if not rows:
-        await update.message.reply_text(
+        await reply(update, context, 
             "В вашем кабинете пока нет заявок. Нажмите «Стать партнёром», "
             "чтобы отправить первую заявку.",
             reply_markup=MENU,
@@ -150,40 +165,40 @@ async def profile(update: Update, context: ContextTypes.DEFAULT_TYPE):
             f"Заявка №{row['id']} · @{row['tiktok_username']}\n"
             f"Статус: {row['status']}\nДата: {row['created_at'][:10]}"
         )
-    await update.message.reply_text("\n\n".join(lines), reply_markup=MENU)
+    await reply(update, context, "\n\n".join(lines), reply_markup=MENU)
 
 
 async def support(update: Update, context: ContextTypes.DEFAULT_TYPE):
     contact = setting("support_contact", "https://t.me/korhoul")
-    await update.message.reply_text(f"🆘 Поддержка KorGram\n\n{contact}", reply_markup=MENU)
+    await reply(update, context, f"🆘 Поддержка KorGram\n\n{contact}", reply_markup=MENU)
 
 
 async def join_start(update: Update, context: ContextTypes.DEFAULT_TYPE):
-    await update.message.reply_text("🤝 Заявка на партнёрство KorGram\n\nКак вас зовут?")
+    await reply(update, context, "🤝 Заявка на партнёрство KorGram\n\nКак вас зовут?")
     return NAME
 
 
 async def get_name(update: Update, context: ContextTypes.DEFAULT_TYPE):
     context.user_data["full_name"] = update.message.text.strip()
-    await update.message.reply_text("Укажите ваш TikTok username (без ссылки).")
+    await reply(update, context, "Укажите ваш TikTok username (без ссылки).")
     return TIKTOK
 
 
 async def get_tiktok(update: Update, context: ContextTypes.DEFAULT_TYPE):
     context.user_data["tiktok_username"] = update.message.text.strip().lstrip("@")
-    await update.message.reply_text("Пришлите ссылку на ваш профиль TikTok.")
+    await reply(update, context, "Пришлите ссылку на ваш профиль TikTok.")
     return PROFILE
 
 
 async def get_profile(update: Update, context: ContextTypes.DEFAULT_TYPE):
     context.user_data["profile_url"] = update.message.text.strip()
-    await update.message.reply_text("В какой стране вы находитесь?")
+    await reply(update, context, "В какой стране вы находитесь?")
     return COUNTRY
 
 
 async def get_country(update: Update, context: ContextTypes.DEFAULT_TYPE):
     context.user_data["country"] = update.message.text.strip()
-    await update.message.reply_text("Оставьте контакт для связи (Telegram username или другой способ).")
+    await reply(update, context, "Оставьте контакт для связи (Telegram username или другой способ).")
     return CONTACT
 
 
@@ -204,7 +219,7 @@ async def get_contact(update: Update, context: ContextTypes.DEFAULT_TYPE):
         )
         app_id = cur.fetchone()["id"]
         conn.commit()
-    await update.message.reply_text(
+    await reply(update, context, 
         f"✅ Заявка №{app_id} отправлена! Администратор рассмотрит её и свяжется с вами.",
         reply_markup=MENU,
     )
@@ -215,6 +230,9 @@ async def get_contact(update: Update, context: ContextTypes.DEFAULT_TYPE):
         f"Контакт: {values[5]}\nTelegram ID: {user.id}"
     )
     try:
+        banner_id = setting("banner_file_id", "")
+        if banner_id:
+            await context.bot.send_photo(chat_id=ADMIN_ID, photo=banner_id)
         await context.bot.send_message(chat_id=ADMIN_ID, text=admin_text)
     except Exception:
         log.exception("Could not notify admin about application %s", app_id)
@@ -224,7 +242,7 @@ async def get_contact(update: Update, context: ContextTypes.DEFAULT_TYPE):
 
 async def cancel(update: Update, context: ContextTypes.DEFAULT_TYPE):
     context.user_data.clear()
-    await update.message.reply_text("Подача заявки отменена.", reply_markup=MENU)
+    await reply(update, context, "Подача заявки отменена.", reply_markup=MENU)
     return ConversationHandler.END
 
 
@@ -235,7 +253,7 @@ def is_admin(update: Update):
 async def admin_help(update: Update, context: ContextTypes.DEFAULT_TYPE):
     if not is_admin(update):
         return
-    await update.message.reply_text(
+    await reply(update, context, 
         "Команды администратора:\n"
         "/setminviews 400 — минимальный порог просмотров\n"
         "/setrate Текст тарифа — описание ставки\n"
@@ -249,10 +267,10 @@ async def setminviews(update: Update, context: ContextTypes.DEFAULT_TYPE):
     if not is_admin(update):
         return
     if len(context.args) != 1 or not context.args[0].isdigit():
-        await update.message.reply_text("Формат: /setminviews 400")
+        await reply(update, context, "Формат: /setminviews 400")
         return
     set_setting("min_views", context.args[0])
-    await update.message.reply_text(f"Минимальный порог установлен: {context.args[0]} просмотров.")
+    await reply(update, context, f"Минимальный порог установлен: {context.args[0]} просмотров.")
 
 
 async def set_text_setting(update: Update, context: ContextTypes.DEFAULT_TYPE, key: str, label: str):
@@ -260,12 +278,12 @@ async def set_text_setting(update: Update, context: ContextTypes.DEFAULT_TYPE, k
         return
     value = " ".join(context.args).strip()
     if not value:
-        await update.message.reply_text(f"Формат: /{key} ваш текст")
+        await reply(update, context, f"Формат: /{key} ваш текст")
         return
     setting_key = {"rate_text": "rate_text", "payout_text": "payout_text",
                    "support_contact": "support_contact"}[key]
     set_setting(setting_key, value)
-    await update.message.reply_text(f"{label} обновлено.")
+    await reply(update, context, f"{label} обновлено.")
 
 
 async def setrate(update: Update, context: ContextTypes.DEFAULT_TYPE):
@@ -289,13 +307,13 @@ async def applications(update: Update, context: ContextTypes.DEFAULT_TYPE):
             "ORDER BY id DESC LIMIT 10"
         ).fetchall()
     if not rows:
-        await update.message.reply_text("Заявок пока нет.")
+        await reply(update, context, "Заявок пока нет.")
         return
     text = "\n\n".join(
         f"№{r['id']} · {r['full_name']} · @{r['tiktok_username']}\n{r['status']}"
         for r in rows
     )
-    await update.message.reply_text("Последние заявки:\n\n" + text)
+    await reply(update, context, "Последние заявки:\n\n" + text)
 
 
 async def menu_router(update: Update, context: ContextTypes.DEFAULT_TYPE):
@@ -335,6 +353,7 @@ telegram_app.add_handler(CommandHandler("setrate", setrate))
 telegram_app.add_handler(CommandHandler("setpayout", setpayout))
 telegram_app.add_handler(CommandHandler("setsupport", setsupport))
 telegram_app.add_handler(CommandHandler("applications", applications))
+telegram_app.add_handler(MessageHandler(filters.PHOTO, set_banner))
 telegram_app.add_handler(conversation)
 telegram_app.add_handler(MessageHandler(filters.TEXT & ~filters.COMMAND, menu_router))
 
