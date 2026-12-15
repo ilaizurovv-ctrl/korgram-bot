@@ -1,6 +1,7 @@
 import logging
 import os
 import hmac
+import base64
 from contextlib import asynccontextmanager, closing
 from datetime import datetime, timezone
 
@@ -15,8 +16,8 @@ from fastapi.responses import JSONResponse
 BOT_TOKEN = os.environ["BOT_TOKEN"]
 ADMIN_ID = int(os.getenv("ADMIN_ID", "8717928428"))
 DATABASE_URL = os.environ["DATABASE_URL"]
-WEBHOOK_URL = os.environ["WEBHOOK_URL"].rstrip("/")
-WEBHOOK_SECRET = os.environ["WEBHOOK_SECRET"]
+WEBHOOK_URL = os.getenv("WEBHOOK_URL", f"https://{os.environ['RENDER_EXTERNAL_HOSTNAME']}").rstrip("/")
+WEBHOOK_SECRET = base64.urlsafe_b64encode(os.environ["WEBHOOK_SECRET"].encode()).decode().rstrip("=")
 
 logging.basicConfig(
     format="%(asctime)s | %(levelname)s | %(name)s | %(message)s",
