@@ -13,16 +13,15 @@ Telegram bot for KorGram partner applications and TikTok view-payout information
 ## Local setup
 1. Use Python 3.11 or newer.
 2. Install dependencies: `pip install -r requirements.txt`
-3. Copy `.env.example` to `.env` and set `BOT_TOKEN`.
-4. Export environment variables (or use a local dotenv runner).
-5. Start: `python bot.py`
+3. Set `BOT_TOKEN`, `ADMIN_ID`, and `DATABASE_URL` in your environment.
+4. Start: `python bot.py`
 
-Never commit `.env` or share your Telegram bot token in chat.
+Never commit credentials or share your Telegram bot token in chat.
 
 ## Environment variables
 - `BOT_TOKEN` — required Telegram bot token.
-- `ADMIN_ID` — administrator Telegram numeric ID (defaults to the configured KorGram admin).
-- `DB_PATH` — SQLite database file path (defaults to `korgram.db`).
+- `ADMIN_ID` — administrator Telegram numeric ID.
+- `DATABASE_URL` — PostgreSQL connection string.
 
 ## Admin commands
 - `/admin` — show admin command help
@@ -34,5 +33,5 @@ Never commit `.env` or share your Telegram bot token in chat.
 
 The initial minimum view threshold is 400. No payout amount is assumed; set the actual terms with `/setrate`.
 
-## Important deployment note
-The bot uses SQLite. On a cloud host, configure persistent storage for the database file before using it with real partner data. Without persistent storage, application records and settings may be lost during redeploys or instance replacement.
+## Deployment
+The included `render.yaml` defines a Render background worker and PostgreSQL database. Set the Telegram token as a secret environment variable during the initial Blueprint setup or in the Render Dashboard.
