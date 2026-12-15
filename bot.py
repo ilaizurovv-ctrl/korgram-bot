@@ -5,9 +5,9 @@ import base64
 from contextlib import asynccontextmanager, closing
 from datetime import datetime, timezone
 
-from telegram import ReplyKeyboardMarkup, Update
+from telegram import InlineKeyboardButton, InlineKeyboardMarkup, ReplyKeyboardMarkup, Update
 from telegram.ext import (
-    Application, CommandHandler, ConversationHandler, MessageHandler,
+    Application, CallbackQueryHandler, CommandHandler, ConversationHandler, MessageHandler,
     ContextTypes, filters,
 )
 from fastapi import FastAPI, Header, HTTPException, Request
@@ -244,11 +244,17 @@ async def get_contact(update: Update, context: ContextTypes.DEFAULT_TYPE):
         f"Профиль: {data['profile_url']}\nСтрана: {data['country']}\n"
         f"Контакт: {values[5]}\nTelegram ID: {user.id}"
     )
+    decision_buttons = InlineKeyboardMarkup([
+        [InlineKeyboardButton("✅ Одобрить", callback_data=f"app:approve:{app_id}"),
+         InlineKeyboardButton("❌ Отклонить", callback_data=f"app:reject:{app_id}")]
+    ])
     try:
         banner_id = setting("banner_file_id", "")
         if banner_id:
             await context.bot.send_photo(chat_id=ADMIN_ID, photo=banner_id)
-        await context.bot.send_message(chat_id=ADMIN_ID, text=admin_text)
+        await context.bot.send_message(
+            chat_id=ADMIN_ID, text=admin_text, reply_markup=decision_buttons
+        )
     except Exception:
         log.exception("Could not notify admin about application %s", app_id)
     context.user_data.clear()
@@ -313,6 +319,51 @@ async def setsupport(update: Update, context: ContextTypes.DEFAULT_TYPE):
     await set_text_setting(update, context, "support_contact", "Контакт поддержки")
 
 
+async def application_decision(update: Update, context: ContextTypes.DEFAULT_TYPE):
+    query = update.callback_query
+    if not is_admin(update):
+        await query.answer("Нет доступа.", show_alert=True)
+        return
+
+    try:
+        _, action, raw_id = query.data.split(":", 2)
+        app_id = int(raw_id)
+    except (ValueError, AttributeError):
+        await query.answer("Некорректная заявка.", show_alert=True)
+        return
+
+    new_status = "Одобрена" if action == "approve" else "Отклонена"
+    if action not in ("approve", "reject"):
+        await query.answer("Неизвестное действие.", show_alert=True)
+        return
+
+    with closing(db()) as conn:
+        row = conn.execute(
+            "UPDATE applications SET status=%s WHERE id=%s AND status='На рассмотрении' "
+            "RETURNING telegram_id, tiktok_username",
+            (new_status, app_id),
+        ).fetchone()
+        conn.commit()
+
+    if not row:
+        await query.answer("Заявка уже обработана или не найдена.", show_alert=True)
+        return
+
+    await query.answer("Решение сохранено.")
+    await query.edit_message_reply_markup(reply_markup=None)
+    await query.message.reply_text(f"Заявка №{app_id}: {new_status.lower()}.")
+    user_text = (
+        f"🎉 Ваша заявка KorGram №{app_id} одобрена! Добро пожаловать в партнёры."
+        if action == "approve" else
+        f"К сожалению, ваша заявка KorGram №{app_id} отклонена. По вопросам обратитесь в поддержку: "
+        f"{setting('support_contact', 'https://t.me/korhoul')}"
+    )
+    try:
+        await context.bot.send_message(chat_id=row["telegram_id"], text=user_text)
+    except Exception:
+        log.exception("Could not notify applicant %s about application %s", row["telegram_id"], app_id)
+
+
 async def applications(update: Update, context: ContextTypes.DEFAULT_TYPE):
     if not is_admin(update):
         return
@@ -368,6 +419,7 @@ telegram_app.add_handler(CommandHandler("setrate", setrate))
 telegram_app.add_handler(CommandHandler("setpayout", setpayout))
 telegram_app.add_handler(CommandHandler("setsupport", setsupport))
 telegram_app.add_handler(CommandHandler("applications", applications))
+telegram_app.add_handler(CallbackQueryHandler(application_decision, pattern=r"^app:(approve|reject):\\d+$"))
 telegram_app.add_handler(MessageHandler(filters.PHOTO, set_banner))
 telegram_app.add_handler(conversation)
 telegram_app.add_handler(MessageHandler(filters.TEXT & ~filters.COMMAND, menu_router))
