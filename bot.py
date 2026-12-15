@@ -103,11 +103,26 @@ async def reply(update: Update, context: ContextTypes.DEFAULT_TYPE, text: str, r
 
 async def set_banner(update: Update, context: ContextTypes.DEFAULT_TYPE):
     if not is_admin(update):
+        await update.message.reply_text(
+            "⛔ Этот аккаунт не указан как администратор KorGram. "
+            "Отправьте баннер с аккаунта администратора."
+        )
         return
-    photo = update.message.photo[-1]
-    set_setting("banner_file_id", photo.file_id)
-    await reply(update, context, "✅ Баннер сохранён. Теперь он будет отправляться перед каждым сообщением бота.")
 
+    photo_id = None
+    if update.message.photo:
+        photo_id = update.message.photo[-1].file_id
+    elif update.message.document and (update.message.document.mime_type or "").startswith("image/"):
+        photo_id = update.message.document.file_id
+
+    if not photo_id:
+        await update.message.reply_text("Пришлите изображение как фото или файл-картинку.")
+        return
+
+    set_setting("banner_file_id", photo_id)
+    await update.message.reply_text(
+        "✅ Баннер сохранён! Теперь он будет отправляться перед сообщениями бота."
+    )
 
 async def start(update: Update, context: ContextTypes.DEFAULT_TYPE):
     user = update.effective_user
