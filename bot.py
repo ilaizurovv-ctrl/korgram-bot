@@ -1,6 +1,7 @@
 import logging
 import os
-from contextlib import closing
+import hmac
+from contextlib import asynccontextmanager, closing
 from datetime import datetime, timezone
 
 from telegram import ReplyKeyboardMarkup, Update
@@ -8,10 +9,14 @@ from telegram.ext import (
     Application, CommandHandler, ConversationHandler, MessageHandler,
     ContextTypes, filters,
 )
+from fastapi import FastAPI, Header, HTTPException, Request
+from fastapi.responses import JSONResponse
 
 BOT_TOKEN = os.environ["BOT_TOKEN"]
 ADMIN_ID = int(os.getenv("ADMIN_ID", "8717928428"))
 DATABASE_URL = os.environ["DATABASE_URL"]
+WEBHOOK_URL = os.environ["WEBHOOK_URL"].rstrip("/")
+WEBHOOK_SECRET = os.environ["WEBHOOK_SECRET"]
 
 logging.basicConfig(
     format="%(asctime)s | %(levelname)s | %(name)s | %(message)s",
@@ -306,38 +311,76 @@ async def menu_router(update: Update, context: ContextTypes.DEFAULT_TYPE):
         return await support(update, context)
 
 
-def main():
+telegram_app = Application.builder().token(BOT_TOKEN).build()
+conversation = ConversationHandler(
+    entry_points=[
+        CommandHandler("join", join_start),
+        MessageHandler(filters.Regex("^🤝 Стать партнёром$"), join_start),
+    ],
+    states={
+        NAME: [MessageHandler(filters.TEXT & ~filters.COMMAND, get_name)],
+        TIKTOK: [MessageHandler(filters.TEXT & ~filters.COMMAND, get_tiktok)],
+        PROFILE: [MessageHandler(filters.TEXT & ~filters.COMMAND, get_profile)],
+        COUNTRY: [MessageHandler(filters.TEXT & ~filters.COMMAND, get_country)],
+        CONTACT: [MessageHandler(filters.TEXT & ~filters.COMMAND, get_contact)],
+    },
+    fallbacks=[CommandHandler("cancel", cancel)],
+)
+telegram_app.add_handler(CommandHandler("start", start))
+telegram_app.add_handler(CommandHandler("rates", rates))
+telegram_app.add_handler(CommandHandler("profile", profile))
+telegram_app.add_handler(CommandHandler("support", support))
+telegram_app.add_handler(CommandHandler("admin", admin_help))
+telegram_app.add_handler(CommandHandler("setminviews", setminviews))
+telegram_app.add_handler(CommandHandler("setrate", setrate))
+telegram_app.add_handler(CommandHandler("setpayout", setpayout))
+telegram_app.add_handler(CommandHandler("setsupport", setsupport))
+telegram_app.add_handler(CommandHandler("applications", applications))
+telegram_app.add_handler(conversation)
+telegram_app.add_handler(MessageHandler(filters.TEXT & ~filters.COMMAND, menu_router))
+
+
+@asynccontextmanager
+async def lifespan(api: FastAPI):
     init_db()
-    app = Application.builder().token(BOT_TOKEN).build()
-    conversation = ConversationHandler(
-        entry_points=[
-            CommandHandler("join", join_start),
-            MessageHandler(filters.Regex("^🤝 Стать партнёром$"), join_start),
-        ],
-        states={
-            NAME: [MessageHandler(filters.TEXT & ~filters.COMMAND, get_name)],
-            TIKTOK: [MessageHandler(filters.TEXT & ~filters.COMMAND, get_tiktok)],
-            PROFILE: [MessageHandler(filters.TEXT & ~filters.COMMAND, get_profile)],
-            COUNTRY: [MessageHandler(filters.TEXT & ~filters.COMMAND, get_country)],
-            CONTACT: [MessageHandler(filters.TEXT & ~filters.COMMAND, get_contact)],
-        },
-        fallbacks=[CommandHandler("cancel", cancel)],
+    await telegram_app.initialize()
+    await telegram_app.start()
+    await telegram_app.bot.set_webhook(
+        url=f"{WEBHOOK_URL}/telegram",
+        secret_token=WEBHOOK_SECRET,
+        allowed_updates=Update.ALL_TYPES,
     )
-    app.add_handler(CommandHandler("start", start))
-    app.add_handler(CommandHandler("rates", rates))
-    app.add_handler(CommandHandler("profile", profile))
-    app.add_handler(CommandHandler("support", support))
-    app.add_handler(CommandHandler("admin", admin_help))
-    app.add_handler(CommandHandler("setminviews", setminviews))
-    app.add_handler(CommandHandler("setrate", setrate))
-    app.add_handler(CommandHandler("setpayout", setpayout))
-    app.add_handler(CommandHandler("setsupport", setsupport))
-    app.add_handler(CommandHandler("applications", applications))
-    app.add_handler(conversation)
-    app.add_handler(MessageHandler(filters.TEXT & ~filters.COMMAND, menu_router))
-    log.info("KorGram bot starting")
-    app.run_polling(allowed_updates=Update.ALL_TYPES)
+    log.info("KorGram webhook bot started")
+    try:
+        yield
+    finally:
+        await telegram_app.stop()
+        await telegram_app.shutdown()
 
 
-if __name__ == "__main__":
-    main()
+api = FastAPI(lifespan=lifespan)
+
+
+@api.get("/")
+async def home():
+    return {"service": "KorGram Telegram bot", "status": "ok"}
+
+
+@api.get("/healthz")
+async def healthz():
+    return {"status": "ok"}
+
+
+@api.post("/telegram")
+async def telegram_webhook(
+    request: Request,
+    x_telegram_bot_api_secret_token: str | None = Header(default=None),
+):
+    if not x_telegram_bot_api_secret_token or not hmac.compare_digest(
+        x_telegram_bot_api_secret_token, WEBHOOK_SECRET
+    ):
+        raise HTTPException(status_code=403, detail="Invalid webhook secret")
+    payload = await request.json()
+    update = Update.de_json(payload, telegram_app.bot)
+    await telegram_app.process_update(update)
+    return JSONResponse({"ok": True})
