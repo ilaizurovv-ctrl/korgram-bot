@@ -154,9 +154,7 @@ async def profile(update: Update, context: ContextTypes.DEFAULT_TYPE):
 
 
 async def support(update: Update, context: ContextTypes.DEFAULT_TYPE):
-    contact = setting("support_contact", "")
-    if not contact:
-        contact = "Контакт поддержки ещё не добавлен. Напишите администратору бота."
+    contact = setting("support_contact", "https://t.me/korhoul")
     await update.message.reply_text(f"🆘 Поддержка KorGram\n\n{contact}", reply_markup=MENU)
 
 
