@@ -1,0 +1,338 @@
+import logging
+import os
+import sqlite3
+from contextlib import closing
+from datetime import datetime, timezone
+
+from telegram import ReplyKeyboardMarkup, Update
+from telegram.ext import (
+    Application, CommandHandler, ConversationHandler, MessageHandler,
+    ContextTypes, filters,
+)
+
+BOT_TOKEN = os.environ["BOT_TOKEN"]
+ADMIN_ID = int(os.getenv("ADMIN_ID", "8717928428"))
+DB_PATH = os.getenv("DB_PATH", "korgram.db")
+
+logging.basicConfig(
+    format="%(asctime)s | %(levelname)s | %(name)s | %(message)s",
+    level=logging.INFO,
+)
+log = logging.getLogger("korgram")
+
+MENU = ReplyKeyboardMarkup(
+    [
+        ["🤝 Стать партнёром"],
+        ["💸 Выплаты за просмотры", "👤 Мой кабинет"],
+        ["🆘 Поддержка"],
+    ],
+    resize_keyboard=True,
+)
+NAME, TIKTOK, PROFILE, COUNTRY, CONTACT = range(5)
+
+
+def db():
+    conn = sqlite3.connect(DB_PATH)
+    conn.row_factory = sqlite3.Row
+    return conn
+
+
+def init_db():
+    with closing(db()) as conn:
+        conn.executescript("""
+        CREATE TABLE IF NOT EXISTS users (
+            telegram_id INTEGER PRIMARY KEY,
+            username TEXT,
+            first_name TEXT,
+            joined_at TEXT NOT NULL
+        );
+        CREATE TABLE IF NOT EXISTS applications (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            telegram_id INTEGER NOT NULL,
+            full_name TEXT NOT NULL,
+            tiktok_username TEXT NOT NULL,
+            profile_url TEXT NOT NULL,
+            country TEXT NOT NULL,
+            contact TEXT NOT NULL,
+            status TEXT NOT NULL DEFAULT 'На рассмотрении',
+            created_at TEXT NOT NULL
+        );
+        CREATE TABLE IF NOT EXISTS settings (
+            key TEXT PRIMARY KEY,
+            value TEXT NOT NULL
+        );
+        """)
+        conn.execute(
+            "INSERT OR IGNORE INTO settings(key, value) VALUES('min_views', '400')"
+        )
+        conn.commit()
+
+
+def setting(key, default=""):
+    with closing(db()) as conn:
+        row = conn.execute("SELECT value FROM settings WHERE key=?", (key,)).fetchone()
+        return row["value"] if row else default
+
+
+def set_setting(key, value):
+    with closing(db()) as conn:
+        conn.execute(
+            "INSERT INTO settings(key, value) VALUES(?, ?) "
+            "ON CONFLICT(key) DO UPDATE SET value=excluded.value",
+            (key, str(value)),
+        )
+        conn.commit()
+
+
+async def start(update: Update, context: ContextTypes.DEFAULT_TYPE):
+    user = update.effective_user
+    with closing(db()) as conn:
+        conn.execute(
+            "INSERT INTO users(telegram_id, username, first_name, joined_at) "
+            "VALUES(?, ?, ?, ?) ON CONFLICT(telegram_id) DO UPDATE SET "
+            "username=excluded.username, first_name=excluded.first_name",
+            (user.id, user.username or "", user.first_name or "",
+             datetime.now(timezone.utc).isoformat()),
+        )
+        conn.commit()
+    await update.message.reply_text(
+        "Добро пожаловать в KorGram! 👋\n\n"
+        "Здесь можно подать заявку на партнёрство и узнать условия выплат "
+        "за просмотры TikTok. Выберите нужный раздел в меню.",
+        reply_markup=MENU,
+    )
+
+
+async def rates(update: Update, context: ContextTypes.DEFAULT_TYPE):
+    min_views = setting("min_views", "400")
+    rate_text = setting("rate_text", "")
+    if not rate_text:
+        rate_text = "Тариф за просмотры пока уточняется. Напишите в поддержку."
+    payout_text = setting("payout_text", "")
+    text = (
+        "💸 Условия выплат KorGram\n\n"
+        f"Минимальный порог просмотров: {min_views}.\n"
+        f"{rate_text}"
+    )
+    if payout_text:
+        text += f"\n\nПорядок выплат: {payout_text}"
+    text += "\n\nПросмотры и выплаты подтверждаются после проверки статистики."
+    await update.message.reply_text(text, reply_markup=MENU)
+
+
+async def profile(update: Update, context: ContextTypes.DEFAULT_TYPE):
+    uid = update.effective_user.id
+    with closing(db()) as conn:
+        rows = conn.execute(
+            "SELECT id, tiktok_username, status, created_at FROM applications "
+            "WHERE telegram_id=? ORDER BY id DESC", (uid,)
+        ).fetchall()
+    if not rows:
+        await update.message.reply_text(
+            "В вашем кабинете пока нет заявок. Нажмите «Стать партнёром», "
+            "чтобы отправить первую заявку.",
+            reply_markup=MENU,
+        )
+        return
+    lines = ["👤 Ваш кабинет", ""]
+    for row in rows:
+        lines.append(
+            f"Заявка №{row['id']} · @{row['tiktok_username']}\n"
+            f"Статус: {row['status']}\nДата: {row['created_at'][:10]}"
+        )
+    await update.message.reply_text("\n\n".join(lines), reply_markup=MENU)
+
+
+async def support(update: Update, context: ContextTypes.DEFAULT_TYPE):
+    contact = setting("support_contact", "")
+    if not contact:
+        contact = "Контакт поддержки ещё не добавлен. Напишите администратору бота."
+    await update.message.reply_text(f"🆘 Поддержка KorGram\n\n{contact}", reply_markup=MENU)
+
+
+async def join_start(update: Update, context: ContextTypes.DEFAULT_TYPE):
+    await update.message.reply_text("🤝 Заявка на партнёрство KorGram\n\nКак вас зовут?")
+    return NAME
+
+
+async def get_name(update: Update, context: ContextTypes.DEFAULT_TYPE):
+    context.user_data["full_name"] = update.message.text.strip()
+    await update.message.reply_text("Укажите ваш TikTok username (без ссылки).")
+    return TIKTOK
+
+
+async def get_tiktok(update: Update, context: ContextTypes.DEFAULT_TYPE):
+    context.user_data["tiktok_username"] = update.message.text.strip().lstrip("@")
+    await update.message.reply_text("Пришлите ссылку на ваш профиль TikTok.")
+    return PROFILE
+
+
+async def get_profile(update: Update, context: ContextTypes.DEFAULT_TYPE):
+    context.user_data["profile_url"] = update.message.text.strip()
+    await update.message.reply_text("В какой стране вы находитесь?")
+    return COUNTRY
+
+
+async def get_country(update: Update, context: ContextTypes.DEFAULT_TYPE):
+    context.user_data["country"] = update.message.text.strip()
+    await update.message.reply_text("Оставьте контакт для связи (Telegram username или другой способ).")
+    return CONTACT
+
+
+async def get_contact(update: Update, context: ContextTypes.DEFAULT_TYPE):
+    user = update.effective_user
+    data = context.user_data
+    values = (
+        user.id, data["full_name"], data["tiktok_username"],
+        data["profile_url"], data["country"], update.message.text.strip(),
+        datetime.now(timezone.utc).isoformat(),
+    )
+    with closing(db()) as conn:
+        cur = conn.execute(
+            "INSERT INTO applications(telegram_id, full_name, tiktok_username, "
+            "profile_url, country, contact, created_at) VALUES(?, ?, ?, ?, ?, ?, ?)",
+            values,
+        )
+        app_id = cur.lastrowid
+        conn.commit()
+    await update.message.reply_text(
+        f"✅ Заявка №{app_id} отправлена! Администратор рассмотрит её и свяжется с вами.",
+        reply_markup=MENU,
+    )
+    admin_text = (
+        f"🆕 Новая заявка KorGram №{app_id}\n"
+        f"Имя: {data['full_name']}\nTikTok: @{data['tiktok_username']}\n"
+        f"Профиль: {data['profile_url']}\nСтрана: {data['country']}\n"
+        f"Контакт: {values[5]}\nTelegram ID: {user.id}"
+    )
+    try:
+        await context.bot.send_message(chat_id=ADMIN_ID, text=admin_text)
+    except Exception:
+        log.exception("Could not notify admin about application %s", app_id)
+    context.user_data.clear()
+    return ConversationHandler.END
+
+
+async def cancel(update: Update, context: ContextTypes.DEFAULT_TYPE):
+    context.user_data.clear()
+    await update.message.reply_text("Подача заявки отменена.", reply_markup=MENU)
+    return ConversationHandler.END
+
+
+def is_admin(update: Update):
+    return update.effective_user and update.effective_user.id == ADMIN_ID
+
+
+async def admin_help(update: Update, context: ContextTypes.DEFAULT_TYPE):
+    if not is_admin(update):
+        return
+    await update.message.reply_text(
+        "Команды администратора:\n"
+        "/setminviews 400 — минимальный порог просмотров\n"
+        "/setrate Текст тарифа — описание ставки\n"
+        "/setpayout Текст — порядок выплат\n"
+        "/setsupport Контакт — контакт поддержки\n"
+        "/applications — последние заявки"
+    )
+
+
+async def setminviews(update: Update, context: ContextTypes.DEFAULT_TYPE):
+    if not is_admin(update):
+        return
+    if len(context.args) != 1 or not context.args[0].isdigit():
+        await update.message.reply_text("Формат: /setminviews 400")
+        return
+    set_setting("min_views", context.args[0])
+    await update.message.reply_text(f"Минимальный порог установлен: {context.args[0]} просмотров.")
+
+
+async def set_text_setting(update: Update, context: ContextTypes.DEFAULT_TYPE, key: str, label: str):
+    if not is_admin(update):
+        return
+    value = " ".join(context.args).strip()
+    if not value:
+        await update.message.reply_text(f"Формат: /{key} ваш текст")
+        return
+    setting_key = {"rate_text": "rate_text", "payout_text": "payout_text",
+                   "support_contact": "support_contact"}[key]
+    set_setting(setting_key, value)
+    await update.message.reply_text(f"{label} обновлено.")
+
+
+async def setrate(update: Update, context: ContextTypes.DEFAULT_TYPE):
+    await set_text_setting(update, context, "rate_text", "Описание тарифа")
+
+
+async def setpayout(update: Update, context: ContextTypes.DEFAULT_TYPE):
+    await set_text_setting(update, context, "payout_text", "Порядок выплат")
+
+
+async def setsupport(update: Update, context: ContextTypes.DEFAULT_TYPE):
+    await set_text_setting(update, context, "support_contact", "Контакт поддержки")
+
+
+async def applications(update: Update, context: ContextTypes.DEFAULT_TYPE):
+    if not is_admin(update):
+        return
+    with closing(db()) as conn:
+        rows = conn.execute(
+            "SELECT id, full_name, tiktok_username, status FROM applications "
+            "ORDER BY id DESC LIMIT 10"
+        ).fetchall()
+    if not rows:
+        await update.message.reply_text("Заявок пока нет.")
+        return
+    text = "\n\n".join(
+        f"№{r['id']} · {r['full_name']} · @{r['tiktok_username']}\n{r['status']}"
+        for r in rows
+    )
+    await update.message.reply_text("Последние заявки:\n\n" + text)
+
+
+async def menu_router(update: Update, context: ContextTypes.DEFAULT_TYPE):
+    text = update.message.text
+    if text == "🤝 Стать партнёром":
+        return await join_start(update, context)
+    if text == "💸 Выплаты за просмотры":
+        return await rates(update, context)
+    if text == "👤 Мой кабинет":
+        return await profile(update, context)
+    if text == "🆘 Поддержка":
+        return await support(update, context)
+
+
+def main():
+    init_db()
+    app = Application.builder().token(BOT_TOKEN).build()
+    conversation = ConversationHandler(
+        entry_points=[
+            CommandHandler("join", join_start),
+            MessageHandler(filters.Regex("^🤝 Стать партнёром$"), join_start),
+        ],
+        states={
+            NAME: [MessageHandler(filters.TEXT & ~filters.COMMAND, get_name)],
+            TIKTOK: [MessageHandler(filters.TEXT & ~filters.COMMAND, get_tiktok)],
+            PROFILE: [MessageHandler(filters.TEXT & ~filters.COMMAND, get_profile)],
+            COUNTRY: [MessageHandler(filters.TEXT & ~filters.COMMAND, get_country)],
+            CONTACT: [MessageHandler(filters.TEXT & ~filters.COMMAND, get_contact)],
+        },
+        fallbacks=[CommandHandler("cancel", cancel)],
+    )
+    app.add_handler(CommandHandler("start", start))
+    app.add_handler(CommandHandler("rates", rates))
+    app.add_handler(CommandHandler("profile", profile))
+    app.add_handler(CommandHandler("support", support))
+    app.add_handler(CommandHandler("admin", admin_help))
+    app.add_handler(CommandHandler("setminviews", setminviews))
+    app.add_handler(CommandHandler("setrate", setrate))
+    app.add_handler(CommandHandler("setpayout", setpayout))
+    app.add_handler(CommandHandler("setsupport", setsupport))
+    app.add_handler(CommandHandler("applications", applications))
+    app.add_handler(conversation)
+    app.add_handler(MessageHandler(filters.TEXT & ~filters.COMMAND, menu_router))
+    log.info("KorGram bot starting")
+    app.run_polling(allowed_updates=Update.ALL_TYPES)
+
+
+if __name__ == "__main__":
+    main()
