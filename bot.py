@@ -1,6 +1,5 @@
 import logging
 import os
-import sqlite3
 from contextlib import closing
 from datetime import datetime, timezone
 
@@ -12,7 +11,7 @@ from telegram.ext import (
 
 BOT_TOKEN = os.environ["BOT_TOKEN"]
 ADMIN_ID = int(os.getenv("ADMIN_ID", "8717928428"))
-DB_PATH = os.getenv("DB_PATH", "korgram.db")
+DATABASE_URL = os.environ["DATABASE_URL"]
 
 logging.basicConfig(
     format="%(asctime)s | %(levelname)s | %(name)s | %(message)s",
@@ -32,53 +31,58 @@ NAME, TIKTOK, PROFILE, COUNTRY, CONTACT = range(5)
 
 
 def db():
-    conn = sqlite3.connect(DB_PATH)
-    conn.row_factory = sqlite3.Row
-    return conn
+    import psycopg
+    from psycopg.rows import dict_row
+    return psycopg.connect(DATABASE_URL, row_factory=dict_row)
 
 
 def init_db():
     with closing(db()) as conn:
-        conn.executescript("""
-        CREATE TABLE IF NOT EXISTS users (
-            telegram_id INTEGER PRIMARY KEY,
-            username TEXT,
-            first_name TEXT,
-            joined_at TEXT NOT NULL
-        );
-        CREATE TABLE IF NOT EXISTS applications (
-            id INTEGER PRIMARY KEY AUTOINCREMENT,
-            telegram_id INTEGER NOT NULL,
-            full_name TEXT NOT NULL,
-            tiktok_username TEXT NOT NULL,
-            profile_url TEXT NOT NULL,
-            country TEXT NOT NULL,
-            contact TEXT NOT NULL,
-            status TEXT NOT NULL DEFAULT 'На рассмотрении',
-            created_at TEXT NOT NULL
-        );
-        CREATE TABLE IF NOT EXISTS settings (
-            key TEXT PRIMARY KEY,
-            value TEXT NOT NULL
-        );
+        conn.execute("""
+            CREATE TABLE IF NOT EXISTS users (
+                telegram_id BIGINT PRIMARY KEY,
+                username TEXT,
+                first_name TEXT,
+                joined_at TEXT NOT NULL
+            )
+        """)
+        conn.execute("""
+            CREATE TABLE IF NOT EXISTS applications (
+                id BIGSERIAL PRIMARY KEY,
+                telegram_id BIGINT NOT NULL,
+                full_name TEXT NOT NULL,
+                tiktok_username TEXT NOT NULL,
+                profile_url TEXT NOT NULL,
+                country TEXT NOT NULL,
+                contact TEXT NOT NULL,
+                status TEXT NOT NULL DEFAULT 'На рассмотрении',
+                created_at TEXT NOT NULL
+            )
+        """)
+        conn.execute("""
+            CREATE TABLE IF NOT EXISTS settings (
+                key TEXT PRIMARY KEY,
+                value TEXT NOT NULL
+            )
         """)
         conn.execute(
-            "INSERT OR IGNORE INTO settings(key, value) VALUES('min_views', '400')"
+            "INSERT INTO settings(key, value) VALUES('min_views', '400') "
+            "ON CONFLICT(key) DO NOTHING"
         )
         conn.commit()
 
 
 def setting(key, default=""):
     with closing(db()) as conn:
-        row = conn.execute("SELECT value FROM settings WHERE key=?", (key,)).fetchone()
+        row = conn.execute("SELECT value FROM settings WHERE key=%s", (key,)).fetchone()
         return row["value"] if row else default
 
 
 def set_setting(key, value):
     with closing(db()) as conn:
         conn.execute(
-            "INSERT INTO settings(key, value) VALUES(?, ?) "
-            "ON CONFLICT(key) DO UPDATE SET value=excluded.value",
+            "INSERT INTO settings(key, value) VALUES(%s, %s) "
+            "ON CONFLICT(key) DO UPDATE SET value=EXCLUDED.value",
             (key, str(value)),
         )
         conn.commit()
@@ -89,7 +93,7 @@ async def start(update: Update, context: ContextTypes.DEFAULT_TYPE):
     with closing(db()) as conn:
         conn.execute(
             "INSERT INTO users(telegram_id, username, first_name, joined_at) "
-            "VALUES(?, ?, ?, ?) ON CONFLICT(telegram_id) DO UPDATE SET "
+            "VALUES(%s, %s, %s, %s) ON CONFLICT(telegram_id) DO UPDATE SET "
             "username=excluded.username, first_name=excluded.first_name",
             (user.id, user.username or "", user.first_name or "",
              datetime.now(timezone.utc).isoformat()),
@@ -125,7 +129,7 @@ async def profile(update: Update, context: ContextTypes.DEFAULT_TYPE):
     with closing(db()) as conn:
         rows = conn.execute(
             "SELECT id, tiktok_username, status, created_at FROM applications "
-            "WHERE telegram_id=? ORDER BY id DESC", (uid,)
+            "WHERE telegram_id=%s ORDER BY id DESC", (uid,)
         ).fetchall()
     if not rows:
         await update.message.reply_text(
@@ -190,10 +194,11 @@ async def get_contact(update: Update, context: ContextTypes.DEFAULT_TYPE):
     with closing(db()) as conn:
         cur = conn.execute(
             "INSERT INTO applications(telegram_id, full_name, tiktok_username, "
-            "profile_url, country, contact, created_at) VALUES(?, ?, ?, ?, ?, ?, ?)",
+            "profile_url, country, contact, created_at) VALUES(%s, %s, %s, %s, %s, %s, %s) "
+            "RETURNING id",
             values,
         )
-        app_id = cur.lastrowid
+        app_id = cur.fetchone()["id"]
         conn.commit()
     await update.message.reply_text(
         f"✅ Заявка №{app_id} отправлена! Администратор рассмотрит её и свяжется с вами.",
