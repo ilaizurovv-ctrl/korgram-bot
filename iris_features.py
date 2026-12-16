@@ -5,9 +5,13 @@ from datetime import timedelta
 from telegram import ChatPermissions, Update
 from telegram.ext import CommandHandler, MessageHandler, ContextTypes, filters
 
-from bot import db, is_admin, setting
 
 COOLDOWN_SECONDS = 60
+
+
+def _db():
+    from bot import db
+    return db()
 
 
 def _args(update, context):
@@ -19,7 +23,7 @@ def _args(update, context):
 
 
 def init_iris_db():
-    with db() as conn:
+    with _db() as conn:
         conn.execute("""
             CREATE TABLE IF NOT EXISTS iris_members (
                 chat_id BIGINT NOT NULL,
