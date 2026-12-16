@@ -6,6 +6,8 @@ from contextlib import asynccontextmanager, closing
 from datetime import datetime, timezone
 
 from telegram import InlineKeyboardButton, InlineKeyboardMarkup, ReplyKeyboardMarkup, Update
+from iris_features import init_iris_db, register_iris_handlers
+
 from telegram.ext import (
     Application, CallbackQueryHandler, CommandHandler, ConversationHandler, MessageHandler,
     ContextTypes, filters,
@@ -447,11 +449,13 @@ telegram_app.add_handler(CallbackQueryHandler(application_decision, pattern=r"^a
 telegram_app.add_handler(MessageHandler(filters.PHOTO, set_banner))
 telegram_app.add_handler(conversation)
 telegram_app.add_handler(MessageHandler(filters.TEXT & ~filters.COMMAND, menu_router))
+register_iris_handlers(telegram_app)
 
 
 @asynccontextmanager
 async def lifespan(api: FastAPI):
     init_db()
+    init_iris_db()
     await telegram_app.initialize()
     await telegram_app.start()
     await telegram_app.bot.set_webhook(
