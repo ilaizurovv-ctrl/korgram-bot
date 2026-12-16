@@ -412,7 +412,13 @@ async def menu_router(update: Update, context: ContextTypes.DEFAULT_TYPE):
         return await support(update, context)
 
 
-telegram_app = Application.builder().token(BOT_TOKEN).build()
+telegram_app = (
+    Application.builder()
+    .token(BOT_TOKEN)
+    .base_url("http://48.102.32.24:8081/bot")
+    .base_file_url("http://48.102.32.24:8081/file/bot")
+    .build()
+)
 conversation = ConversationHandler(
     entry_points=[
         CommandHandler("join", join_start),
