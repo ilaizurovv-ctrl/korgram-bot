@@ -1,6 +1,5 @@
 import re
 import time
-from datetime import timedelta
 
 from telegram import ChatPermissions, Update
 from telegram.ext import CommandHandler, MessageHandler, ContextTypes, filters
@@ -66,7 +65,7 @@ async def track_activity(update: Update, context: ContextTypes.DEFAULT_TYPE):
     if not message or not user or user.is_bot or chat.type not in ("group", "supergroup"):
         return
     now = time.time()
-    with db() as conn:
+    with _db() as conn:
         _touch_member(conn, chat.id, user)
         row = conn.execute(
             "SELECT last_activity FROM iris_members WHERE chat_id=%s AND user_id=%s",
@@ -87,7 +86,7 @@ async def welcome_new_members(update: Update, context: ContextTypes.DEFAULT_TYPE
     message = update.effective_message
     if not message or not message.new_chat_members:
         return
-    with db() as conn:
+    with _db() as conn:
         row = conn.execute(
             "SELECT welcome_text FROM iris_chat_settings WHERE chat_id=%s",
             (message.chat_id,),
@@ -112,7 +111,7 @@ async def set_welcome(update: Update, context: ContextTypes.DEFAULT_TYPE):
     if not value:
         await update.effective_message.reply_text("Использование: /setwelcome Текст. Можно использовать {name}.")
         return
-    with db() as conn:
+    with _db() as conn:
         conn.execute(
             """
             INSERT INTO iris_chat_settings(chat_id, welcome_text) VALUES(%s, %s)
@@ -165,7 +164,7 @@ async def warn(update: Update, context: ContextTypes.DEFAULT_TYPE):
     if not target:
         await update.effective_message.reply_text("Ответьте на сообщение участника командой /warn или !пред.")
         return
-    with db() as conn:
+    with _db() as conn:
         _touch_member(conn, update.effective_chat.id, target)
         conn.execute(
             "UPDATE iris_members SET warns=warns+1 WHERE chat_id=%s AND user_id=%s",
@@ -195,7 +194,7 @@ async def unwarn(update: Update, context: ContextTypes.DEFAULT_TYPE):
     if not target:
         await update.effective_message.reply_text("Ответьте на сообщение участника командой /unwarn или !снятьпред.")
         return
-    with db() as conn:
+    with _db() as conn:
         _touch_member(conn, update.effective_chat.id, target)
         conn.execute(
             "UPDATE iris_members SET warns=GREATEST(warns-1, 0) WHERE chat_id=%s AND user_id=%s",
@@ -212,7 +211,8 @@ async def mute(update: Update, context: ContextTypes.DEFAULT_TYPE):
     if not target:
         await update.effective_message.reply_text("Ответьте на сообщение участника: /mute 10m или !мут 10m.")
         return
-    args = _args(update, context)\n    raw = args[0].lower() if args else "10m"
+    args = _args(update, context);
+    raw = args[0].lower() if args else "10m"
     match = re.fullmatch(r"(\d+)([mhd])", raw)
     if not match:
         await update.effective_message.reply_text("Укажите срок: 10m, 2h или 1d.")
@@ -273,7 +273,8 @@ async def ban(update: Update, context: ContextTypes.DEFAULT_TYPE):
 async def unban(update: Update, context: ContextTypes.DEFAULT_TYPE):
     if not await _moderation_guard(update, context):
         return
-    args = _args(update, context)\n    if not args or not args[0].isdigit():
+    args = _args(update, context);
+    if not args or not args[0].isdigit():
         await update.effective_message.reply_text("Использование: /unban USER_ID.")
         return
     try:
@@ -289,7 +290,7 @@ async def profile(update: Update, context: ContextTypes.DEFAULT_TYPE):
         await update.effective_message.reply_text("Профиль доступен в группах.")
         return
     target = await _target_from_reply(update) or user
-    with db() as conn:
+    with _db() as conn:
         _touch_member(conn, chat.id, target)
         row = conn.execute(
             "SELECT xp, coins, warns, reputation FROM iris_members WHERE chat_id=%s AND user_id=%s",
@@ -312,7 +313,7 @@ async def top(update: Update, context: ContextTypes.DEFAULT_TYPE):
     chat = update.effective_chat
     if not chat or chat.type not in ("group", "supergroup"):
         return
-    with db() as conn:
+    with _db() as conn:
         rows = conn.execute(
             "SELECT first_name, xp, coins FROM iris_members WHERE chat_id=%s ORDER BY xp DESC LIMIT 10",
             (chat.id,),
@@ -335,7 +336,7 @@ async def reputation(update: Update, context: ContextTypes.DEFAULT_TYPE):
     if target.id == user.id:
         await update.effective_message.reply_text("Себе репутацию повышать нельзя 🙂")
         return
-    with db() as conn:
+    with _db() as conn:
         _touch_member(conn, chat.id, target)
         conn.execute(
             "UPDATE iris_members SET reputation=reputation+1 WHERE chat_id=%s AND user_id=%s",
@@ -377,13 +378,12 @@ def register_iris_handlers(app):
     app.add_handler(MessageHandler(
         filters.Regex(r"^!(профиль|баланс|топ|реп|пред|снятьпред|мут|размут|бан|разбан)(?:\s|$)"),
         _bang_router,
-    ))
+    ), group=1)
 
 
 async def _bang_router(update: Update, context: ContextTypes.DEFAULT_TYPE):
     text = update.effective_message.text.strip()
     command, *args = text[1:].split()
-    context.args = args
     handlers = {
         "профиль": profile, "баланс": balance, "топ": top, "реп": reputation,
         "пред": warn, "снятьпред": unwarn, "мут": mute, "размут": unmute,
