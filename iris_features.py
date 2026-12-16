@@ -10,6 +10,14 @@ from bot import db, is_admin, setting
 COOLDOWN_SECONDS = 60
 
 
+def _args(update, context):
+    message = update.effective_message
+    if message and message.text and message.text.startswith("!"):
+        parts = message.text[1:].split()
+        return parts[1:]
+    return context.args or []
+
+
 def init_iris_db():
     with db() as conn:
         conn.execute("""
@@ -96,7 +104,7 @@ async def set_welcome(update: Update, context: ContextTypes.DEFAULT_TYPE):
     if not await _is_chat_admin(update, context):
         await update.effective_message.reply_text("⛔ Команда доступна администраторам чата.")
         return
-    value = " ".join(context.args).strip()
+    value = " ".join(_args(update, context)).strip()
     if not value:
         await update.effective_message.reply_text("Использование: /setwelcome Текст. Можно использовать {name}.")
         return
@@ -200,7 +208,7 @@ async def mute(update: Update, context: ContextTypes.DEFAULT_TYPE):
     if not target:
         await update.effective_message.reply_text("Ответьте на сообщение участника: /mute 10m или !мут 10m.")
         return
-    raw = context.args[0].lower() if context.args else "10m"
+    args = _args(update, context)\n    raw = args[0].lower() if args else "10m"
     match = re.fullmatch(r"(\d+)([mhd])", raw)
     if not match:
         await update.effective_message.reply_text("Укажите срок: 10m, 2h или 1d.")
@@ -261,11 +269,11 @@ async def ban(update: Update, context: ContextTypes.DEFAULT_TYPE):
 async def unban(update: Update, context: ContextTypes.DEFAULT_TYPE):
     if not await _moderation_guard(update, context):
         return
-    if not context.args or not context.args[0].isdigit():
+    args = _args(update, context)\n    if not args or not args[0].isdigit():
         await update.effective_message.reply_text("Использование: /unban USER_ID.")
         return
     try:
-        await context.bot.unban_chat_member(update.effective_chat.id, int(context.args[0]), only_if_banned=True)
+        await context.bot.unban_chat_member(update.effective_chat.id, int(args[0]), only_if_banned=True)
         await update.effective_message.reply_text("✅ Блокировка снята.")
     except Exception:
         await update.effective_message.reply_text("Не удалось снять блокировку.")
